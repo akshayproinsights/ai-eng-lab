@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+
+# Environments
+.venv/
+venv/
+*_venv/
+.env
+*.key
+
+# Data never committed
+data/raw/
+
+# Editor / tool local settings
+.vscode/
+.claude/settings.local.json
+
+# Local artifacts
+*.db
+cache/
+data/
