@@ -1,50 +1,27 @@
-from google import genai
+import math, os
+import re
 from dotenv import load_dotenv
-import os
-
-load_dotenv()
-
-client = genai.Client(
-    api_key=os.environ["GEMINI_API_KEY"]
-)
-
-# response = client.models.embed_content(
-#     model="gemini-embedding-001",
-#     contents="My password has expired."
-# )
-
-# embedding = response.embeddings[0].values
-
-# print(embedding[:10])
-# print(type(embedding))
-# print(len(embedding))
-
+from google import genai
 from google.genai import types
 
-# response = client.models.embed_content(
-#     model="gemini-embedding-001",
-#     contents="My password has expired.",
-#     config=types.EmbedContentConfig(
-#         output_dimensionality=768
-#     )
-# )
+load_dotenv()
+client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
-# embedding = response.embeddings[0].values
-
-# print(len(embedding))
-
-def get_embedding(text, task_type):
-
+def embed(text, task_type):
     response = client.models.embed_content(
         model="gemini-embedding-001",
         contents=text,
-        config=types.EmbedContentConfig(
-            output_dimensionality=768,
-            task_type=task_type
-        )
+        config=types.EmbedContentConfig(output_dimensionality=768,
+                                        task_type=task_type),
     )
-
+    assert response.embeddings, "No embeddings returned"
     return response.embeddings[0].values
+
+def normalize_vector(vector):
+    norm = math.sqrt(sum(x * x for x in vector))
+    if norm == 0:
+        return vector
+    return [x / norm for x in vector]
 
 chunks = [
     "Regenerate expired authentication credentials.",
@@ -52,28 +29,88 @@ chunks = [
     "Verify user access permissions.",
     "Restart the integration service.",
     "Download invoices from the billing portal.",
-    "INT-402: Integration failure. Restart the integration service. Create a backup before restarting. Reprocess the failed transaction."
+    "INT-402: Integration failure. Restart the integration service. "
+    "Create a backup before restarting. Reprocess the failed transaction.",
 ]
 
-knowledge_base = []
+def build_knowledge_base(chunks):
+    knowledge_base = []
+    for i, chunk in enumerate(chunks):
+        embedding = embed(chunk, "RETRIEVAL_DOCUMENT")
+        normalized_embedding = normalize_vector(embedding)
+        knowledge_base.append({
+            "id": i + 1,
+            "text": chunk,
+            "embedding": normalized_embedding
+        })
+    return knowledge_base
 
-for i, chunk in enumerate(chunks):
 
-    embedding = get_embedding(
-        chunk,
-        "RETRIEVAL_DOCUMENT"
-    )
+kb = build_knowledge_base(chunks)
+assert len(kb) == 6
+assert kb[5]["id"] == 6 and kb[5]["text"].startswith("INT-402")
+assert all(abs(math.sqrt(sum(x * x for x in row["embedding"])) - 1.0) < 1e-6 for row in kb)
+print("step 2 ok")
 
-    knowledge_base.append({
-        "id": i + 1,
-        "text": chunk,
-        "embedding": embedding
-    })
+def dot_product(vec1, vec2):
+    if len(vec1) != len(vec2):
+        raise ValueError(f"length mismatch: {len(vec1)} vs {len(vec2)}")
+    return sum(x * y for x, y in zip(vec1, vec2))
 
-print(len(knowledge_base))
-# print(knowledge_base[0]["text"])
-# print(knowledge_base[0]["embedding"][:5])
-# print(knowledge_base)
+def cosine(vec1, vec2):
+    dot = dot_product(vec1, vec2)
+    norm1 = math.sqrt(dot_product(vec1, vec1))
+    norm2 = math.sqrt(dot_product(vec2, vec2))
+    if norm1 == 0 or norm2 == 0:
+        return 0.0
+    return dot / (norm1 * norm2)
+
+import math
+assert math.isclose(cosine([3, 4], [6, 8]), 1.0)
+assert math.isclose(cosine([1, 0], [0, 1]), 0.0)
+assert math.isclose(dot_product([3, 4], [6, 8]), 50)
+try:
+    cosine([1, 2], [1, 2, 3]); assert False, "should raise"
+except ValueError:
+    pass
+
+row = kb[0]["embedding"]                       # already normalised
+assert math.isclose(dot_product(row, row), cosine(row, row))   # normalised → dot == cosine
+print("step 3 ok")
+
+text = "Restart the integration service."
+as_doc = normalize_vector(embed(text, "RETRIEVAL_DOCUMENT"))
+as_query = normalize_vector(embed(text, "RETRIEVAL_QUERY"))
+print(round(dot_product(as_doc, as_query), 4))
+# print(kb)
+
+def retrieve(query_vec, kb, threshold = -1.0, top_k = 3):
+    results = []
+    for row in kb:
+        score = cosine(query_vec, row["embedding"])
+        if score >= threshold:
+            results.append({"id": row["id"], "text": row["text"], "score": score})
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results[:top_k]
+
+def is_correct(retrieved_ids, expected):
+    if expected is None:
+        return not retrieved_ids
+    return expected in retrieved_ids
+
+# fake = [{"id": 1, "text": "a", "embedding": [1, 0]},
+#         {"id": 2, "text": "b", "embedding": [0, 1]},
+#         {"id": 3, "text": "c", "embedding": [1, 1]}]
+# ids = lambda rs: [r["id"] for r in rs]
+# assert ids(retrieve([1, 0], fake)) == [1, 3]
+# assert retrieve([0, -1], fake) == []
+# assert ids(retrieve([1, 0], fake, threshold=0.0, top_k=2)) == [1, 3]
+# assert ids(retrieve([1, 1], fake, threshold=0.5)) == [3, 1, 2]
+# assert is_correct([], None) is True
+# assert is_correct([5], None) is False
+# assert is_correct([4, 6], 4) is True
+# assert is_correct([], 4) is False
+# print("step 4 ok")
 
 test_questions = [
     ("My password is no longer valid.", 1),
@@ -84,168 +121,17 @@ test_questions = [
     ("Where can I get my monthly bill?", 5),
     ("How do I cook pizza?", None),
     ("Who won the cricket match?", None),
-    ("How do I resolve INT-999?", None)
+    ("How do I resolve INT-999?", None),
 ]
 
-for question, expected_id in test_questions:
-    query_embedding = get_embedding(
-        question,
-        "RETRIEVAL_QUERY"
-    )
-
-print(len(query_embedding))
-
-import math
-
-def cosine_similarity(a, b):
-
-    if len(a) != len(b):
-        raise ValueError("Dimensions must match")
-
-    dot_product = sum(x * y for x, y in zip(a, b))
-
-    magnitude_a = math.sqrt(sum(x ** 2 for x in a))
-    magnitude_b = math.sqrt(sum(y ** 2 for y in b))
-
-    if magnitude_a == 0 or magnitude_b == 0:
-        raise ValueError("Zero vector is not supported")
-
-    return dot_product / (magnitude_a * magnitude_b)
-
-results = []
-
-for chunk in knowledge_base:
-
-    score = cosine_similarity(
-        query_embedding,
-        chunk["embedding"]
-    )
-
-    results.append({
-        "id": chunk["id"],
-        "text": chunk["text"],
-        "score": score
-    })
-
-results.sort(
-    key=lambda x: x["score"],
-    reverse=True
-)
-
-for result in results:
-    print(
-        result["id"],
-        round(result["score"], 4),
-        result["text"]
-    )
-
-threshold = 0.70
-top_k = 3
-
-retrieved_chunks = [
-    result
-    for result in results
-    if result["score"] >= threshold
-][:top_k]
-
-if not retrieved_chunks:
-    print("No relevant information found.")
-else:
-    for chunk in retrieved_chunks:
-        print(chunk)
-
-        evaluation_results = []
-
-for question, expected_id in test_questions:
-
-    query_embedding = get_embedding(
-        question,
-        "RETRIEVAL_QUERY"
-    )
-
-    results = []
-
-    for chunk in knowledge_base:
-
-        score = cosine_similarity(
-            query_embedding,
-            chunk["embedding"]
-        )
-
-        results.append({
-            "id": chunk["id"],
-            "score": score,
-            "text": chunk["text"]
-        })
-
-    results.sort(
-        key=lambda x: x["score"],
-        reverse=True
-    )
-
-    best = results[0]
-
-    evaluation_results.append({
-        "question": question,
-        "expected": expected_id,
-        "retrieved": best["id"],
-        "score": best["score"]
-    })
-
-
-for result in evaluation_results:
-
-    print("Question:", result["question"])
-    print("Expected:", result["expected"])
-    print("Retrieved:", result["retrieved"])
-    print("Score:", round(result["score"], 4))
-    print("-" * 50)
-
-
-threshold = 0.70
-top_k = 3
-
-retrieved_chunks = [
-    result
-    for result in results
-    if result["score"] >= threshold
-][:top_k]
-
-if not retrieved_chunks:
-
-    print("No relevant information found.")
-
-else:
-
-    context = "\n\n".join(
-        f"Chunk {chunk['id']}: {chunk['text']}"
-        for chunk in retrieved_chunks
-    )
-
-    prompt = f"""
-    You are a customer support assistant.
-
-    Answer using only the provided context.
-    Do not invent information.
-    If the context is insufficient, say so.
-    Mention the source chunk IDs.
-
-    Context:
-    {context}
-
-    Question:
-    {question}
-
-    Answer:
-    """
-
-    response = client.models.generate_content(
-        model=os.environ["GEMINI_MODEL"],
-        contents=prompt
-    )
-
-    print("\nRetrieved context:")
-    print(context)
-
-    print("\nFinal answer:")
-    print(response.text)
+for i in test_questions:
+    question, expected_id = i
+    query_embedding = normalize_vector(embed(question, "RETRIEVAL_QUERY"))
+    retrieved = retrieve(query_embedding, kb)
+    retrieved_ids = [r["id"] for r in retrieved]
+    best = retrieve(query_embedding, kb, threshold=-1.0, top_k=1)[0]
+# print: question | best id | best score | retrieved ids | ✅/❌
+    # assert is_correct(retrieved_ids, expected_id), f"Failed for question: {question}"
+    # print(f"Question: {question} | Retrieved IDs: {retrieved_ids} | Expected ID: {expected_id}")
+    print(f"Best Match: ID {best['id']} with score {best['score']:.4f}")
+# assert ids(retrieve([1, 1], list(reversed(fake)), threshold=0.5)) == [3, 1, 2]
