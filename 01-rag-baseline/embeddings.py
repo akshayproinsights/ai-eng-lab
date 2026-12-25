@@ -50,7 +50,7 @@ kb = build_knowledge_base(chunks)
 assert len(kb) == 6
 assert kb[5]["id"] == 6 and kb[5]["text"].startswith("INT-402")
 assert all(abs(math.sqrt(sum(x * x for x in row["embedding"])) - 1.0) < 1e-6 for row in kb)
-print("step 2 ok")
+# print("step 2 ok")
 
 def dot_product(vec1, vec2):
     if len(vec1) != len(vec2):
@@ -76,7 +76,7 @@ except ValueError:
 
 row = kb[0]["embedding"]                       # already normalised
 assert math.isclose(dot_product(row, row), cosine(row, row))   # normalised → dot == cosine
-print("step 3 ok")
+# print("step 3 ok")
 
 text = "Restart the integration service."
 as_doc = normalize_vector(embed(text, "RETRIEVAL_DOCUMENT"))
@@ -84,13 +84,14 @@ as_query = normalize_vector(embed(text, "RETRIEVAL_QUERY"))
 print(round(dot_product(as_doc, as_query), 4))
 # print(kb)
 
-def retrieve(query_vec, kb, threshold = -1.0, top_k = 3):
+def retrieve(query_vec, kb, threshold = 0.7, top_k = 3):
     results = []
     for row in kb:
         score = cosine(query_vec, row["embedding"])
         if score >= threshold:
             results.append({"id": row["id"], "text": row["text"], "score": score})
-    results.sort(key=lambda x: x["score"], reverse=True)
+    results.sort(key=lambda r: (-r["score"], r["id"]))   # equal scores -> lower id first
+    # print(f"retrieve: threshold={threshold} top_k={top_k} results={results}")
     return results[:top_k]
 
 def is_correct(retrieved_ids, expected):
@@ -98,18 +99,19 @@ def is_correct(retrieved_ids, expected):
         return not retrieved_ids
     return expected in retrieved_ids
 
-# fake = [{"id": 1, "text": "a", "embedding": [1, 0]},
-#         {"id": 2, "text": "b", "embedding": [0, 1]},
-#         {"id": 3, "text": "c", "embedding": [1, 1]}]
-# ids = lambda rs: [r["id"] for r in rs]
-# assert ids(retrieve([1, 0], fake)) == [1, 3]
-# assert retrieve([0, -1], fake) == []
-# assert ids(retrieve([1, 0], fake, threshold=0.0, top_k=2)) == [1, 3]
-# assert ids(retrieve([1, 1], fake, threshold=0.5)) == [3, 1, 2]
-# assert is_correct([], None) is True
-# assert is_correct([5], None) is False
-# assert is_correct([4, 6], 4) is True
-# assert is_correct([], 4) is False
+fake = [{"id": 1, "text": "a", "embedding": [1, 0]},
+        {"id": 2, "text": "b", "embedding": [0, 1]},
+        {"id": 3, "text": "c", "embedding": [1, 1]}]
+ids = lambda rs: [r["id"] for r in rs]
+assert ids(retrieve([1, 0], fake)) == [1, 3]
+assert retrieve([0, -1], fake) == []
+assert ids(retrieve([1, 0], fake, threshold=0.0, top_k=2)) == [1, 3]
+assert ids(retrieve([1, 1], fake, threshold=0.5)) == [3, 1, 2]
+assert ids(retrieve([1, 1], list(reversed(fake)), threshold=0.5)) == [3, 1, 2]   # tie-break
+assert is_correct([], None) is True
+assert is_correct([5], None) is False
+assert is_correct([4, 6], 4) is True
+assert is_correct([], 4) is False
 # print("step 4 ok")
 
 test_questions = [
@@ -124,14 +126,13 @@ test_questions = [
     ("How do I resolve INT-999?", None),
 ]
 
-for i in test_questions:
-    question, expected_id = i
+correct = 0
+for question, expected_id in test_questions:
     query_embedding = normalize_vector(embed(question, "RETRIEVAL_QUERY"))
-    retrieved = retrieve(query_embedding, kb)
-    retrieved_ids = [r["id"] for r in retrieved]
-    best = retrieve(query_embedding, kb, threshold=-1.0, top_k=1)[0]
-# print: question | best id | best score | retrieved ids | ✅/❌
-    # assert is_correct(retrieved_ids, expected_id), f"Failed for question: {question}"
-    # print(f"Question: {question} | Retrieved IDs: {retrieved_ids} | Expected ID: {expected_id}")
-    print(f"Best Match: ID {best['id']} with score {best['score']:.4f}")
-# assert ids(retrieve([1, 1], list(reversed(fake)), threshold=0.5)) == [3, 1, 2]
+    retrieved_ids = ids(retrieve(query_embedding, kb))                 # real decision: threshold 0.70
+    best = retrieve(query_embedding, kb, threshold=-1.0, top_k=2) # diagnostic: nearest chunk, no threshold
+    ok = is_correct(retrieved_ids, expected_id)
+    correct += ok
+    print(f"{'✅' if ok else '❌'} {question} | best {best[0]['id']} @ {best[0]['score']:.3f}"
+          f" | retrieved {retrieved_ids} | expected {expected_id}")
+print(f"correct: {correct}/{len(test_questions)}")
