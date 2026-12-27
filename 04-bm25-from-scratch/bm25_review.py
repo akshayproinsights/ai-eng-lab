@@ -1,4 +1,5 @@
 from collections import Counter
+import math
 from bm25_tf import DOCS, QUERY, tokenize
 
 
@@ -23,8 +24,8 @@ def rank(query, docs, k1=1.5, b=0.75):
             tf = c.get(word, 0)
             if tf == 0:
                 continue
-            idf = len(docs) / df[word]
-            ratio = avg_len / lengths[d]
+            idf = math.log((len(docs) - df[word] + 0.5) / (df[word] + 0.5) + 1)
+            ratio = lengths[d] / avg_len
             credit = tf * (k1 + 1) / (tf + k1 * (1 - b + b * ratio))
             score += idf * credit
         results.append((d, score))
